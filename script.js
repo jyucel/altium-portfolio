@@ -1,93 +1,101 @@
-let allProjects = [];
+
+const jyucel = "jyucel";
 
 async function loadProjects() {
+    const container = document.getElementById('projects');
+    
     try {
-        const response = await fetch('projects.json');
-        allProjects = await response.json();
-        updateStats();
-        renderProjects();
+        // Läs manifest (genererad av GitHub Action, eller manuellt)
+        const manifest = await fetch('manifest.json').then(r => r.json());
+        
+        if (!manifest.projects || manifest.projects.length === 0) {
+            container.innerHTML = '<div class="loading">Inga projekt än. Lägg till mapp i projects/ och pusha.</div>';
+            return;
+        }
+        
+        container.innerHTML = '';
+        
+        for (const proj of manifest.projects) {
+            const card = await renderProject(proj);
+            container.appendChild(card);
+        }
     } catch (error) {
-        document.getElementById('projects-grid').innerHTML = 
-            '<div class="empty">Kunde inte ladda projects.json. Se README för instruktioner.</div>';
+        container.innerHTML = `<div class="error">Kunde inte ladda projekt. Se README.<br><small>${error.message}</small></div>`;
         console.error(error);
     }
 }
 
-function updateStats() {
-    const total = allProjects.length;
-    const withThumbs = allProjects.filter(p => p.hasThumbnail).length;
-    document.getElementById('project-count').textContent = 
-        `${total} projekt • ${withThumbs} med preview`;
-}
-
-function renderProjects() {
-    const grid = document.getElementById('projects-grid');
-    const search = document.getElementById('search').value.toLowerCase();
-    const category = document.getElementById('category-filter').value;
-    const sortBy = document.getElementById('sort').value;
+async function renderProject(proj) {
+    const div = document.createElement('article');
+    div.className = 'project';
     
-    let projects = allProjects.filter(p => {
-        const matchesSearch = !search || 
-            p.name.toLowerCase().includes(search) ||
-            (p.description && p.description.toLowerCase().includes(search));
-        const matchesCategory = category === 'all' || p.category === category;
-        return matchesSearch && matchesCategory;
-    });
-    
-    projects.sort((a, b) => {
-        if (sortBy === 'name') return a.name.localeCompare(b.name);
-        if (sortBy === 'date-desc') return (b.lastModified || '').localeCompare(a.lastModified || '');
-        if (sortBy === 'date-asc') return (a.lastModified || '').localeCompare(b.lastModified || '');
-        return 0;
-    });
-    
-    if (projects.length === 0) {
-        grid.innerHTML = '<div class="empty">Inga projekt matchar filtren.</div>';
-        return;
+    // Hämta info.md om det finns
+    let content = '';
+    let title = proj.slug;
+    try {
+        const info = await fetch(`projects/${proj.slug}/info.md`).then(r => {
+            if (!r.ok) throw new Error('no info.md');
+            return r.text();
+        });
+        const parsed = parseMarkdown(info);
+        title = parsed.title || proj.slug;
+        content = parsed.html;
+    } catch (e) {
+        content = '<p><em>Ingen beskrivning än.</em></p>';
     }
     
-    grid.innerHTML = projects.map(p => renderCard(p)).join('');
-}
-
-function renderCard(p) {
-    const thumbnail = p.hasThumbnail 
-        ? `<img src="projects/${p.slug}/preview.png" alt="${p.name}" loading="lazy">`
-        : `<div class="project-thumbnail-placeholder">Ingen preview än</div>`;
+    // Bilder
+    const imagesHtml = proj.images.length > 0 
+        ? `<div class="project-images">
+             ${proj.images.map(img => 
+                `<img src="projects/${proj.slug}/${img}" alt="${title}" loading="lazy" onclick="showLightbox(this.src)">`
+             ).join('')}
+           </div>`
+        : '';
     
-    const date = p.lastModified 
-        ? new Date(p.lastModified).toLocaleDateString('sv-SE')
-        : 'Okänt datum';
+    // GitHub-repo-info (om vi vet slug)
+    const githubUrl = `https://github.com/${jyucel}/${proj.slug}`;
     
-    const links = [];
-    if (p.hasSchematic) {
-        links.push(`<a href="projects/${p.slug}/schematic.pdf" class="project-link" target="_blank" rel="noopener">Schema</a>`);
-    }
-    if (p.hasBom) {
-        links.push(`<a href="projects/${p.slug}/bom.csv" class="project-link" target="_blank" rel="noopener">BOM</a>`);
-    }
-    if (p.github) {
-        links.push(`<a href="${p.github}" class="project-link" target="_blank" rel="noopener">GitHub</a>`);
-    }
-    
-    return `
-        <div class="project-card" onclick="window.location.href='projects/${p.slug}/'">
-            <div class="project-thumbnail">
-                ${thumbnail}
-                <span class="category-badge ${p.category}">${p.category}</span>
-            </div>
-            <div class="project-info">
-                <div class="project-name">${escapeHtml(p.name)}</div>
-                <div class="project-description">${escapeHtml(p.description || '')}</div>
-                <div class="project-meta">
-                    <span>${date}</span>
-                    <span>${p.revision || ''}</span>
-                </div>
-            </div>
-            <div class="project-links" onclick="event.stopPropagation()">
-                ${links.join('')}
-            </div>
+    div.innerHTML = `
+        <div class="project-header">
+            <h2>${escapeHtml(title)}</h2>
+            <div class="project-meta">${proj.slug}</div>
+        </div>
+        <div class="project-content">${content}</div>
+        ${imagesHtml}
+        <div class="project-links">
+            <a href="${githubUrl}" target="_blank" rel="noopener">GitHub →</a>
         </div>
     `;
+    
+    return div;
+}
+
+function parseMarkdown(md) {
+    // Väldigt enkel markdown-parser
+    const lines = md.split('\n');
+    let title = null;
+    const bodyLines = [];
+    
+    for (const line of lines) {
+        if (!title && line.startsWith('# ')) {
+            title = line.substring(2).trim();
+        } else {
+            bodyLines.push(line);
+        }
+    }
+    
+    let html = bodyLines.join('\n');
+    html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
+    html = html.replace(/\[(.+?)\]\((.+?)\)/g, '<a href="$2" target="_blank">$1</a>');
+    html = html.replace(/^- (.+)$/gm, '<li>$1</li>');
+    html = html.replace(/(<li>.+<\/li>\n?)+/g, '<ul>$&</ul>');
+    html = html.split(/\n\n+/).map(p => 
+        p.startsWith('<ul>') || p.startsWith('<h') ? p : `<p>${p.replace(/\n/g, '<br>')}</p>`
+    ).join('\n');
+    
+    return { title, html };
 }
 
 function escapeHtml(text) {
@@ -96,8 +104,17 @@ function escapeHtml(text) {
     return div.innerHTML;
 }
 
-document.getElementById('search').addEventListener('input', renderProjects);
-document.getElementById('category-filter').addEventListener('change', renderProjects);
-document.getElementById('sort').addEventListener('change', renderProjects);
+function showLightbox(src) {
+    let lb = document.querySelector('.lightbox');
+    if (!lb) {
+        lb = document.createElement('div');
+        lb.className = 'lightbox';
+        lb.innerHTML = '<img>';
+        lb.onclick = () => lb.classList.remove('active');
+        document.body.appendChild(lb);
+    }
+    lb.querySelector('img').src = src;
+    lb.classList.add('active');
+}
 
 loadProjects();
